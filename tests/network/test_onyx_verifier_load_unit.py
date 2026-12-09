@@ -30,9 +30,14 @@ class OnyxVerifierLoadUnitTests(unittest.TestCase):
             plain = root / "plain.hex"
             wrapped = root / "wrapped.json"
             plain.write_text("00 aa\n", encoding="utf-8")
-            wrapped.write_text('{"binary_transaction":"01bb"}\n', encoding="utf-8")
+            wrapped.write_text(
+                '{"binary_transaction":"01bb","source":"peer-b"}\n',
+                encoding="utf-8",
+            )
             transactions = LOAD.read_transactions([plain, wrapped])
             self.assertEqual([transaction["bytes"] for transaction in transactions], [2, 2])
+            self.assertEqual(transactions[1]["source"], "peer-b")
+            self.assertEqual(transactions[1]["input_path"], str(wrapped))
             self.assertNotEqual(transactions[0]["sha256"], transactions[1]["sha256"])
             duplicate = root / "duplicate.hex"
             duplicate.write_text("00aa", encoding="utf-8")
@@ -83,6 +88,15 @@ class OnyxVerifierLoadUnitTests(unittest.TestCase):
         self.assertEqual(fairness["tx-1.hex"]["verifier_busy"], 1)
         self.assertEqual(fairness["tx-2.hex"]["rejected"], 1)
         self.assertEqual(fairness["tx-3.hex"]["transport_error"], 1)
+
+    def test_directory_size_counts_nested_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            (root / "one.bin").write_bytes(b"abc")
+            nested = root / "nested"
+            nested.mkdir()
+            (nested / "two.bin").write_bytes(b"12345")
+            self.assertEqual(LOAD.directory_size_bytes(root), 8)
 
     def test_current_process_sampling_is_nonzero(self):
         sample = LOAD.process_sample(os.getpid())

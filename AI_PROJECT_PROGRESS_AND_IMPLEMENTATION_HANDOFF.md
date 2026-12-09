@@ -99,7 +99,10 @@ Ownership and commit rules:
   campaign `61f3456-load-rounds-2` passed locally with wrapper report SHA-256
   `5f1965cc46655315462977f545a258a1fb3e69dbc0e703ffc08fe3e666ac1482` and raw report SHA-256
   `3c5119607694d21245d29e1fff838d6735151c1d9b0b579b2a022c5c8a17f5eb`. Sequential, cold/warm, and
-  longer sustained campaigns are still pending.
+  longer sustained campaigns are still pending. The runner additionally reports stable ingress and
+  fixture source labels, verifier counter deltas, process CPU/RSS deltas, and optional node data
+  directory growth. The two-round sequential attempt timed out during reciprocal topology sync
+  before the load phase and must not be reported as sequential qualification.
 - Never use `git add -A` in this workspace.
 - Prefer `git commit --only <explicit paths>` and inspect `git status --short` before and after every
   commit.

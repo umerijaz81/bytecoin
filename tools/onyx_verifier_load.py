@@ -74,6 +74,20 @@ def normalized_metrics(response):
     return {field: int(result.get(field, 0)) for field in METRIC_FIELDS}
 
 
+def directory_size_bytes(path):
+    root = pathlib.Path(path)
+    if not root.is_dir():
+        raise ValueError(f"data directory does not exist or is not a directory: {root}")
+    total = 0
+    for current, _directories, files in os.walk(root):
+        for name in files:
+            try:
+                total += (pathlib.Path(current) / name).stat().st_size
+            except OSError as error:
+                raise OSError(f"unable to measure data file {current}/{name}: {error}") from error
+    return total
+
+
 def read_transactions(paths):
     transactions = []
     seen = set()
@@ -82,6 +96,9 @@ def read_transactions(paths):
         if text.startswith("{"):
             value = json.loads(text)
             text = value.get("binary_transaction", "")
+            source_label = str(value.get("source", path))
+        else:
+            source_label = str(path)
         text = "".join(text.split()).lower()
         if not text or len(text) % 2:
             raise ValueError(f"{path}: transaction must be non-empty even-length hex")
@@ -93,7 +110,15 @@ def read_transactions(paths):
         if digest in seen:
             raise ValueError(f"{path}: duplicate transaction input {digest}")
         seen.add(digest)
-        transactions.append({"source": str(path), "sha256": digest, "hex": text, "bytes": len(raw)})
+        transactions.append(
+            {
+                "source": source_label,
+                "input_path": str(path),
+                "sha256": digest,
+                "hex": text,
+                "bytes": len(raw),
+            }
+        )
     if len(transactions) < 2:
         raise ValueError("at least two distinct transaction files are required")
     return transactions
@@ -270,6 +295,8 @@ def main():
     parser.add_argument("--rpc-url", default="http://127.0.0.1:18081/json_rpc")
     parser.add_argument("--authorization", required=True, help="private RPC user:password")
     parser.add_argument("--pid", required=True, type=int, help="bytecoind process id")
+    parser.add_argument("--data-dir", type=pathlib.Path)
+    parser.add_argument("--rpc-source-label", default="rpc")
     parser.add_argument("--transaction-file", action="append", type=pathlib.Path, required=True)
     parser.add_argument("--parallel", type=int, default=2)
     parser.add_argument("--rounds", type=int, default=1)
@@ -305,6 +332,9 @@ def main():
     if "result" not in baseline_status:
         raise RuntimeError(f"get_status failed before load: {baseline_status!r}")
     baseline_process = process_sample(args.pid)
+    baseline_disk_bytes = (
+        directory_size_bytes(args.data_dir) if args.data_dir is not None else None
+    )
 
     stop = threading.Event()
     start = threading.Event()
@@ -347,6 +377,7 @@ def main():
         )
         return {
             "source": transaction["source"],
+            "ingress": args.rpc_source_label,
             "sha256": transaction["sha256"],
             "bytes": transaction["bytes"],
             "elapsed_seconds": time.monotonic() - begin,
@@ -402,6 +433,9 @@ def main():
     )
     final_status = rpc(args.rpc_url, "get_status", {}, None, args.statistics_timeout)
     final_process = process_sample(args.pid)
+    final_disk_bytes = (
+        directory_size_bytes(args.data_dir) if args.data_dir is not None else None
+    )
     baseline_metrics = normalized_metrics(baseline_stats_response)
     final_metrics = normalized_metrics(final_stats_response)
     peak_active = max(
@@ -429,6 +463,22 @@ def main():
     ]
     fairness = source_fairness(submissions)
     overall_latency = latency_summary(submissions)
+    verifier_counter_deltas = {
+        field: final_metrics[field] - baseline_metrics[field]
+        for field in (
+            "onyx_verifier_acquired",
+            "onyx_verifier_rejected_global",
+            "onyx_verifier_rejected_source",
+            "onyx_verifier_precheck_conflicts",
+            "onyx_verifier_abandoned_rpcs",
+        )
+    }
+    cpu_delta = max(0.0, final_process["cpu_seconds"] - baseline_process["cpu_seconds"])
+    disk_growth = (
+        max(0, final_disk_bytes - baseline_disk_bytes)
+        if baseline_disk_bytes is not None and final_disk_bytes is not None
+        else None
+    )
     checks = {
         "node_responded_after_load": "result" in final_status and "result" in final_stats_response,
         "node_responded_during_load": len(successful_daemon_samples) >= 2,
@@ -439,11 +489,8 @@ def main():
         "every_source_observed": len(fairness) == len(selected)
         and all(bucket["submitted"] == 1 for bucket in fairness.values()),
         "no_starvation": all(
-            any(
-                submission["classification"] in ("accepted", "verifier_busy", "rejected")
-                for submission in round_report["submissions"]
-            )
-            for round_report in round_reports
+            submission["classification"] != "transport_error"
+            for submission in submissions
         ),
         "verifier_peak_within_bound": peak_active <= 1
         and final_metrics["onyx_verifier_peak_active"] <= 1,
@@ -462,6 +509,7 @@ def main():
             overall_latency["max_seconds"] is not None
             and overall_latency["max_seconds"] <= args.max_latency_seconds
         ),
+        "verifier_counters_monotonic": all(value >= 0 for value in verifier_counter_deltas.values()),
     }
     report = {
         "schema": SCHEMA,
@@ -477,6 +525,8 @@ def main():
         "configuration": {
             "rpc_url": args.rpc_url,
             "pid": args.pid,
+            "data_dir": str(args.data_dir) if args.data_dir is not None else None,
+            "rpc_source_label": args.rpc_source_label,
             "parallel": args.parallel,
             "rounds": args.rounds,
             "mode": args.mode,
@@ -485,7 +535,10 @@ def main():
             "max_rss_growth_mib": args.max_rss_growth_mib,
             "max_latency_seconds": args.max_latency_seconds,
         },
-        "transactions": [{key: value for key, value in tx.items() if key != "hex"} for tx in selected],
+        "transactions": [
+            {key: value for key, value in tx.items() if key != "hex"}
+            for tx in selected
+        ],
         "elapsed_seconds": finished - started,
         "baseline": {"daemon": baseline_metrics, "process": baseline_process, "status": baseline_status},
         "process_samples": process_samples,
@@ -503,6 +556,12 @@ def main():
             "submission_transport_errors": len(transport_errors),
             "latency": overall_latency,
             "source_fairness": fairness,
+            "verifier_counter_deltas": verifier_counter_deltas,
+            "process_cpu_seconds_delta": cpu_delta,
+            "process_rss_bytes_delta": final_process["rss_bytes"] - baseline_process["rss_bytes"],
+            "data_directory_bytes_before": baseline_disk_bytes,
+            "data_directory_bytes_after": final_disk_bytes,
+            "data_directory_growth_bytes": disk_growth,
         },
         "checks": checks,
         "passed": all(checks.values()),

@@ -1667,6 +1667,15 @@ Deliverables:
 Remaining exit criterion: extend the same evidence to cold/warm, sequential, longer repeated, and
 mixed-ingress modes, with atomic revision-bound reports and documented safe local limits.
 
+Phase B runner follow-up: the report now separates stable transaction source labels from the input
+file path, records an ingress label for each RPC submission, computes before/after verifier counter
+deltas and process CPU/RSS deltas, and can sample recursive node data-directory bytes when
+`--data-dir` is supplied. The process harness supplies its node data directory and labels the RPC
+ingress. Unit tests and syntax checks pass. A two-round sequential process attempt did not reach its
+load stage: reciprocal three-node synchronization timed out after the wait was raised to the
+configured 1,800-second RPC timeout. This remains a harness synchronization issue to diagnose; it is
+not sequential-load qualification evidence.
+
 ### Phase C — rollback, persistence, corruption, and incident rehearsal automation
 
 Primary files:
